@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sync ပစ္စည်းစာရင်း App</title>
+    <style>
+        body {
+            font-family: 'Pyidaungsu', 'Myanmar Text', sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        input {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            box-sizing: border-box;
+        }
+        button {
+            background-color: #007bff;
+            color: white;
+            padding: 10px 15px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-right: 5px;
+            margin-bottom: 5px;
+        }
+        button:hover {
+            background-color: #0056b3;
+        }
+        .btn-danger {
+            background-color: #dc3545;
+        }
+        .btn-danger:hover {
+            background-color: #c82333;
+        }
+        .btn-success {
+            background-color: #28a745;
+        }
+        .btn-success:hover {
+            background-color: #218838;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+        }
+        th, td {
+            border: 1px solid #ddd;
+            padding: 10px;
+            text-align: left;
+        }
+        th {
+            background-color: #f8f9fa;
+        }
+        .actions {
+            white-space: nowrap;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+            text-align: center;
+        }
+        .online {
+            background-color: #d4edda;
+            color: #155724;
+        }
+        .offline {
+            background-color: #f8d7da;
+            color: #721c24;
+        }
+        .sync-info {
+            font-size: 12px;
+            color: #666;
+            margin-top: 5px;
+        }
+    </style>
+    
+    <!-- Firebase SDK -->
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1>Sync ပစ္စည်းစာရင်း App</h1>
+        
+        <div id="status" class="status offline">
+            🔄 Connecting...
+        </div>
+        
+        <div class="form-group">
+            <label for="itemName">ပစ္စည်းအမည်:</label>
+            <input type="text" id="itemName" placeholder="ပစ္စည်းအမည်ထည့်ပါ">
+        </div>
+        
+        <div class="form-group">
+            <label for="itemQuantity">အရေအတွက်:</label>
+            <input type="text" id="itemQuantity" placeholder="အရေအတွက်ထည့်ပါ" value="1">
+        </div>
+        
+        <div class="form-group">
+            <label for="itemNote">မှတ်ချက်:</label>
+            <input type="text" id="itemNote" placeholder="မှတ်ချက်ထည့်ပါ">
+        </div>
+        
+        <button onclick="addItem()">ထည့်မယ်</button>
+        <button onclick="updateItem()">ပြင်မယ်</button>
+        <button onclick="clearForm()">ရှင်းမယ်</button>
+        <button class="btn-danger" onclick="clearAll()">အားလုံးဖျက်မယ်</button>
+        
+        <div class="sync-info" id="syncInfo">
+            Last sync: Never
+        </div>
+        
+        <table id="inventoryTable">
+            <thead>
+                <tr>
+                    <th>ပစ္စည်းအမည်</th>
+                    <th>အရေအတွက်</th>
+                    <th>မှတ်ချက်</th>
+                    <th>လုပ်ဆောင်ချက်များ</th>
+                </tr>
+            </thead>
+            <tbody id="tableBody">
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        // Firebase configuration - ဒီ values တွေကို သင့် Firebase project ကနေ ရယူပါ
+        const firebaseConfig = {
+            apiKey: "YOUR_API_KEY",
+            authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+            databaseURL: "https://YOUR_PROJECT_ID.firebaseio.com",
+            projectId: "YOUR_PROJECT_ID",
+            storageBucket: "YOUR_PROJECT_ID.appspot.com",
+            messagingSenderId: "YOUR_SENDER_ID",
+            appId: "YOUR_APP_ID"
+        };
+
+        // Initialize Firebase
+        firebase.initializeApp(firebaseConfig);
+        const database = firebase.database();
+
+        let items = [];
+        let editingIndex = -1;
+        let isOnline = false;
+
+        // Connection status
+        firebase.database().ref('.info/connected').on('value', function(snapshot) {
+            isOnline = snapshot.val() === true;
+            updateConnectionStatus();
+        });
+
+        function updateConnectionStatus() {
+            const statusElement = document.getElementById('status');
+            if (isOnline) {
+                statusElement.textContent = '✅ Online - Real-time Sync Active';
+                statusElement.className = 'status online';
+            } else {
+                statusElement.textContent = '❌ Offline - Local Mode';
+                statusElement.className = 'status offline';
+            }
+        }
+
+        // Load data from Firebase
+        function loadData() {
+            const itemsRef = database.ref('items');
+            
+            itemsRef.on('value', (snapshot) => {
+                const data = snapshot.val();
+                items = data ? Object.values(data) : [];
+                
+                // Add IDs for editing
+                items.forEach((item, index) => {
+                    item.id = Object.keys(snapshot.val())[index];
+                });
+                
+                renderTable();
+                updateSyncTime();
+            });
+        }
+
+        function saveToFirebase(item, itemId = null) {
+            const itemsRef = database.ref('items');
+            
+            if (itemId) {
+                // Update existing item
+                return itemsRef.child(itemId).set(item);
+            } else {
+                // Add new item
+                return itemsRef.push(item);
+            }
+        }
+
+        function deleteFromFirebase(itemId) {
+            return database.ref('items/' + itemId).remove();
+        }
+
+        function clearAllFromFirebase() {
+            return database.ref('items').remove();
+        }
+
+        function renderTable() {
+            const tbody = document.getElementById('tableBody');
+            tbody.innerHTML = '';
+            
+            if (items.length === 0) {
+                const row = tbody.insertRow();
+                row.innerHTML = `<td colspan="4" style="text-align: center; color: #666;">မှတ်တမ်းမရှိသေးပါ</td>`;
+                return;
+            }
+            
+            items.forEach((item, index) => {
+                const row = tbody.insertRow();
+                row.innerHTML = `
+                    <td>${item.name}</td>
+                    <td>${item.quantity}</td>
+                    <td>${item.note || ''}</td>
+                    <td class="actions">
+                        <button onclick="editItem(${index})">ပြင်မယ်</button>
+                        <button class="btn-danger" onclick="deleteItem(${index})">ဖျက်မယ်</button>
+                    </td>
+                `;
+            });
+        }
+
+        function addItem() {
+            const name = document.getElementById('itemName').value.trim();
+            const quantity = document.getElementById('itemQuantity').value.trim();
+            const note = document.getElementById('itemNote').value.trim();
+            
+            if (!name) {
+                alert('ပစ္စည်းအမည် ထည့်ပေးပါ');
+                return;
+            }
+            
+            const newItem = {
+                name: name,
+                quantity: quantity || '1',
+                note: note,
+                timestamp: firebase.database.ServerValue.TIMESTAMP
+            };
+            
+            if (isOnline) {
+                saveToFirebase(newItem)
+                    .then(() => {
+                        clearForm();
+                        showMessage('ပစ္စည်းထည့်သွင်းပြီးပါပြီ');
+                    })
+                    .catch((error) => {
+                        console.error('Error:', error);
+                        alert('ထည့်သွင်းရာတွင် အမှားတစ်ခုရှိသည်');
+                    });
+            } else {
+                // Offline fallback - save to localStorage
+                const offlineItems = JSON.parse(localStorage.getItem('offlineItems')) || [];
+                offlineItems.push(newItem);
+                localStorage.setItem('offlineItems', JSON.stringify(offlineItems));
+                alert('Offline mode - အင်တာနက်ချိတ်တဲ့အခါ sync လုပ်ပါမယ်');
+                clearForm();
+            }
+        }
+
+        function editItem(index) {
+            const item = items[index];
+            document.getElementById('itemName').value = item.name;
+            document.getElementById('itemQuantity').value = item.quantity;
+            document.getElementById('itemNote').value = item.note || '';
+            editingIndex = index;
+        }
+
+        function updateItem() {
+            if (editingIndex === -1) {
+                alert('ပြင်ချင်တဲ့ပစ္စည်းကို ရွေးပေးပါ');
+                return;
+            }
+            
+            const item = items[editingIndex];
+            const updatedItem = {
+                name: document.getElementById('itemName').value.trim(),
+                quantity: document.getElementById('itemQuantity').value.trim(),
+                note: document.getElementById('itemNote').value.trim(),
+                timestamp: firebase.database.ServerValue.TIMESTAMP
+            };
+            
+            if (isOnline) {
+                saveToFirebase(updatedItem, item.id)
+                    .then(() => {
+                        clearForm();
+                        showMessage('ပြင်ဆင်ပြီးပါပြီ');
+                    })
+                    .catch((error) => {
+                        console.error('Error:', error);
+                        alert('ပြင်ဆင်ရာတွင် အမှားတစ်ခုရှိသည်');
+                    });
+            } else {
+                alert('အင်တာနက်မရှိပါ။ Online ဖြစ်မှပြင်ဆင်နိုင်ပါမည်။');
+            }
+        }
+
+        function deleteItem(index) {
+            const item = items[index];
+            
+            if (!confirm('ဒီပစ္စည်းကို ဖျက်မှာသေချာပါသလား?')) {
+                return;
+            }
+            
+            if (isOnline) {
+                deleteFromFirebase(item.id)
+                    .then(() => {
+                        if (editingIndex === index) {
+                            clearForm();
+                            editingIndex = -1;
+                        }
+                        showMessage('ဖျက်ပြီးပါပြီ');
+                    })
+                    .catch((error) => {
+                        console.error('Error:', error);
+                        alert('ဖျက်ရာတွင် အမှားတစ်ခုရှိသည်');
+                    });
+            } else {
+                alert('အင်တာနက်မရှိပါ။ Online ဖြစ်မှဖျက်နိုင်ပါမည်။');
+            }
+        }
+
+        function clearAll() {
+            if (!confirm('စာရင်းအားလုံးကို ဖျက်မှာသေချာပါသလား? ဒီလုပ်ဆောင်ချက်ကို ပြန်လည်ရယူ၍မရပါ။')) {
+                return;
+            }
+            
+            if (isOnline) {
+                clearAllFromFirebase()
+                    .then(() => {
+                        clearForm();
+                        showMessage('စာရင်းအားလုံးဖျက်ပြီးပါပြီ');
+                    })
+                    .catch((error) => {
+                        console.error('Error:', error);
+                        alert('ဖျက်ရာတွင် အမှားတစ်ခုရှိသည်');
+                    });
+            } else {
+                alert('အင်တာနက်မရှိပါ။ Online ဖြစ်မှဖျက်နိုင်ပါမည်။');
+            }
+        }
+
+        function clearForm() {
+            document.getElementById('itemName').value = '';
+            document.getElementById('itemQuantity').value = '1';
+            document.getElementById('itemNote').value = '';
+            editingIndex = -1;
+        }
+
+        function updateSyncTime() {
+            document.getElementById('syncInfo').textContent = 
+                'Last sync: ' + new Date().toLocaleTimeString();
+        }
+
+        function showMessage(message) {
+            // You can implement a toast notification here
+            console.log(message);
+        }
+
+        // Sync offline items when coming online
+        firebase.database().ref('.info/connected').on('value', function(snapshot) {
+            if (snapshot.val() === true) {
+                syncOfflineItems();
+            }
+        });
+
+        function syncOfflineItems() {
+            const offlineItems = JSON.parse(localStorage.getItem('offlineItems')) || [];
+            if (offlineItems.length > 0) {
+                offlineItems.forEach(item => {
+                    saveToFirebase(item);
+                });
+                localStorage.removeItem('offlineItems');
+                showMessage('Offline items synced successfully');
+            }
+        }
+
+        // Initialize app
+        loadData();
+    </script>
+</body>
+</html>
